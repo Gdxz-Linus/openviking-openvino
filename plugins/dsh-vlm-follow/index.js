@@ -37,10 +37,26 @@ try {
 
 // ── 路径解析 ────────────────────────────────────────────────────────────────
 
-/** OpenViking 服务端配置。环境变量优先，否则用 D 盘生产部署的默认位置。 */
+/**
+ * OpenViking 服务端配置路径，只从环境变量 OPENVIKING_CONFIG_FILE 读取。
+ *
+ * 不提供默认路径：OpenViking 的部署位置因机器而异，猜一个默认值只会在
+ * 别人的机器上指错地方。没有设置这个变量时返回空字符串，由调用方提示。
+ */
 function ovConfPath() {
-  const fromEnv = (process.env.OPENVIKING_CONFIG_FILE || '').trim()
-  return fromEnv || 'D:/OpenViking/ov.conf'
+  return (process.env.OPENVIKING_CONFIG_FILE || '').trim()
+}
+
+let _warnedMissingPath = false
+
+/** 未设置 OPENVIKING_CONFIG_FILE 时告警一次，避免每个请求都刷日志。 */
+function warnMissingConfigPath() {
+  if (_warnedMissingPath) return
+  _warnedMissingPath = true
+  console.warn(
+    '[dsh-vlm-follow] 未设置环境变量 OPENVIKING_CONFIG_FILE，无法定位 ov.conf，' +
+    '记忆抽取模型同步已跳过。请设置该变量指向你的 ov.conf 绝对路径。'
+  )
 }
 
 /** DSH profile 目录，插件与 patch 都在这里。 */
@@ -177,6 +193,10 @@ function resolveApiKey(envName) {
  */
 function writeVlm(baseUrl, model, apiKey) {
   const path = ovConfPath()
+  if (!path) {
+    warnMissingConfigPath()
+    return false
+  }
   if (!existsSync(path)) return false
 
   let conf
@@ -234,6 +254,10 @@ export function apply(ctx) {
   function sync(providerName, modelName) {
     if (!providerName || !modelName) return
     const path = ovConfPath()
+    if (!path) {
+      warnMissingConfigPath()
+      return
+    }
     const key = `${providerName}\u0000${modelName}`
     const mtime = currentMtime(path)
 

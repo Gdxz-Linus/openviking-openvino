@@ -150,9 +150,9 @@ def load_version_info(path: Path | None = None) -> dict[str, str | int]:
 
 _FALLBACK_VERSION_INFO = VersionInfo(
     project_version="unknown",
-    openviking_version="0.5.3",
-    file_bytes=8774,
-    file_sha256="adf69925352febc2f9bc88e55a41ada6bcad01acbe1db88d2b7ea89c8f0bfa17",
+    openviking_version="0.5.7",
+    file_bytes=8745,
+    file_sha256="f913922c72913d2b0431d2751117a314b0e6c137440ffa79b8017b626aaec4fe",
 )
 try:
     _LOADED_VERSION_INFO = load_version_info()

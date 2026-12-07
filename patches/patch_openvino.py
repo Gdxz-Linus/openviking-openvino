@@ -2,30 +2,32 @@
 # ruff: noqa: UP009, UP031
 """可重放补丁：把 OpenVINO 进程内嵌入后端加进 OpenViking 的 local_embedders.py。
 
-背景
-  本补丁以 OpenViking 0.5.3 官方原版为适配基础，当前按这个版本适配。
-  OpenViking 发布新版本后，本项目会跟着更新适配。官方原版原生的嵌入后端是
-  llama-cpp（GGUF）；本补丁加入进程内 OpenVINO Runtime 推理，省掉独立嵌入
-  进程的 HTTP 层，并支持五款 int8 预设模型与用户自备的 custom 模型。目标
-  文件结构对不上时，脚本会
-  停下报错，不会改坏文件。
-
-谁会被覆盖
-  安装或重装 OpenViking 会整包替换 venv 的 site-packages（Windows 为 Lib，Linux 为 lib/pythonX.Y），
-  本文件打的改动会全部丢失。重装后重跑本脚本即可。
+适配基线
+  只适配 OpenViking 0.5.7 官方原版的 local_embedders.py。补丁脚本不读取、
+  不升级旧补丁状态；OpenViking 升级或重装后，pip 会把文件恢复成官方原版，
+  直接重新运行本脚本即可。
 
 主要改动
-  1. LocalModelSpec 新增 OpenVINO 后端、前缀、池化与归一化字段
-  2. LOCAL_DENSE_MODEL_SPECS 新增五款 int8 预设模型与 custom 占位表项
-  3. LocalDenseEmbedder 新增 OpenVINO 分支：加载、池化、归一化、前缀、close
+  1. LocalModelSpec 增加 OpenVINO 后端、模型目录、查询任务与池化参数
+  2. LOCAL_DENSE_MODEL_SPECS 增加五款 int8 预设模型与 custom 占位表项
+  3. LocalDenseEmbedder 增加 OpenVINO 分支：加载、池化、归一化、前缀、close
 
-重复执行
-  每处改动先检测标记，已存在则跳过，重复执行安全。
+安全策略
+  某处锚点匹配数不是 1 时立即拒绝修改并返回退出码 3，不会留下半截补丁。
+  重复应用已打好的文件不做任何写入；--revert 按逆序精确反向替换，保留原文件
+  的 UTF-8 BOM 与换行风格，回退后再做语法校验。
 
 用法
   python patches/patch_openvino.py                     # 自动探测并打补丁
   python patches/patch_openvino.py --check             # 只检查状态，不改
+  python patches/patch_openvino.py --revert            # 回退到官方原版
   python patches/patch_openvino.py --target <路径>      # 指定目标文件
+
+退出码
+  0  成功、已打补丁或已回退
+  1  参数、路径、读写或语法错误
+  2  --check 发现目标尚未打补丁
+  3  目标不是官方 0.5.7 原版、补丁态不完整或锚点不唯一
 """
 
 import glob
@@ -34,6 +36,13 @@ import py_compile
 import sys
 
 TARGET_REL = os.path.join("openviking", "models", "embedder", "local_embedders.py")
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_UNPATCHED = 2
+EXIT_ANCHOR = 3
+
+UTF8_BOM = b"\xef\xbb\xbf"
 
 
 def site_packages_rel_candidates() -> list[str]:
@@ -59,14 +68,15 @@ MODEL_NAMES = (
 
 MARK_SPEC_FIELDS = "    ov_doc_prefix: Optional[str] = None"
 MARK_IMPL = "def _ov_pool_vector"
-OV_END = "    def _format_text(self, text: str, *, is_query: bool) -> str:\n"
+MARK_TABLE = '"embeddinggemma-2-openvino-int8": LocalModelSpec('
 
 TABLE_HEAD = "LOCAL_DENSE_MODEL_SPECS: Dict[str, LocalModelSpec] = {\n"
-TABLE_TAIL = "\n}\n\n\ndef get_local_model_spec"
 
 STATE_LABELS = {
-    "unpatched": "未打补丁",
+    "unpatched": "未打补丁，可应用",
     "patched": "已打补丁",
+    "partial": "补丁状态不完整",
+    "drift": "不是官方 0.5.7 原版",
 }
 
 # ---------- 改动 1：LocalModelSpec 字段 ----------
@@ -200,7 +210,18 @@ OV_TABLE_ENTRIES = f'''    # harrier-ov-int8：1024 维，输出 1024 维，模�
 # 供 tests/verify_models.py 读取五款预设参数。
 NEW_TABLE_TAIL = "        pooling_type=3,\n    ),\n" + OV_TABLE_ENTRIES + "}\n"
 
-# ---------- 改动 2b：维度校验放行 custom ----------
+TABLE_ANCHOR = """        query_instruction=DEFAULT_BGE_ZH_QUERY_INSTRUCTION,
+    )
+}
+
+
+def get_local_model_spec"""
+TABLE_REPLACEMENT = (
+    "        query_instruction=DEFAULT_BGE_ZH_QUERY_INSTRUCTION,\n"
+    "    ),\n" + OV_TABLE_ENTRIES + "}\n\n\ndef get_local_model_spec"
+)
+
+# ---------- 改动 3：维度校验放行 custom ----------
 OLD_DIMENSION_GUARD = """        self._dimension = dimension or self.model_spec.dimension
         if self._dimension != self.model_spec.dimension:
             raise ValueError(
@@ -211,7 +232,7 @@ NEW_DIMENSION_GUARD = """        self._dimension = dimension or self.model_spec.
             raise ValueError(
 """
 
-# ---------- 改动 3a：__init__ 分流 ----------
+# ---------- 改动 4：__init__ 分流 ----------
 OLD_INIT = """        self._resolved_model_path = self._resolve_model_path()
         self._llama = self._load_model()
         self._llama_lock = Lock()
@@ -230,7 +251,7 @@ NEW_INIT = """        self._resolved_model_path = self._resolve_model_path()
         self._llama_lock = Lock()
 """
 
-# ---------- 改动 3b：OpenVINO 实现 ----------
+# ---------- 改动 5：OpenVINO 实现 ----------
 OV_IMPL = '''    # ---------- OpenVINO 后端 ----------
 
     def _ov_pad_config(self, model_dir: Path):
@@ -462,7 +483,9 @@ OV_IMPL = '''    # ---------- OpenVINO 后端 ----------
 
 '''
 
-# ---------- 改动 3c：_embed_formatted_text 分流 ----------
+OV_END = "    def _format_text(self, text: str, *, is_query: bool) -> str:\n"
+
+# ---------- 改动 6：_embed_formatted_text 分流 ----------
 OLD_EMB = """    def _embed_formatted_text(self, formatted: str) -> EmbedResult:
         # llama.cpp mutates the shared context, including during native calls that release the GIL.
         with self._llama_lock:
@@ -478,7 +501,7 @@ NEW_EMB = """    def _embed_formatted_text(self, formatted: str) -> EmbedResult:
             return EmbedResult(dense_vector=self._extract_embedding(payload))
 """
 
-# ---------- 改动 3d：embed 加前缀 ----------
+# ---------- 改动 7：embed 加前缀 ----------
 OLD_FMT2 = """    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         formatted = self._format_text(text, is_query=is_query)
 """
@@ -490,7 +513,7 @@ NEW_FMT2 = """    def embed(self, text: str, is_query: bool = False) -> EmbedRes
             formatted = self._format_text(text, is_query=is_query)
 """
 
-# ---------- 改动 3e：close 分流 ----------
+# ---------- 改动 8：close 分流 ----------
 OLD_CLOSE = """    def close(self):
         with self._llama_lock:
             close_fn = getattr(self._llama, "close", None)
@@ -507,6 +530,48 @@ NEW_CLOSE = """    def close(self):
             if callable(close_fn):
                 close_fn()
 """
+
+PATCH_POINTS = (
+    ("LocalModelSpec 字段", SPEC_ANCHOR, SPEC_REPLACEMENT, MARK_SPEC_FIELDS),
+    ("模型表五款 + custom", TABLE_ANCHOR, TABLE_REPLACEMENT, MARK_TABLE),
+    (
+        "维度校验跳过 custom",
+        OLD_DIMENSION_GUARD,
+        NEW_DIMENSION_GUARD,
+        'model_name != "custom"',
+    ),
+    ("__init__ 分流", OLD_INIT, NEW_INIT, "self._backend = getattr"),
+    ("OpenVINO 实现", OV_END, OV_IMPL + OV_END, MARK_IMPL),
+    (
+        "_embed_formatted_text 分流",
+        OLD_EMB,
+        NEW_EMB,
+        'if self._backend == "openvino":\n            return EmbedResult',
+    ),
+    (
+        "embed 加前缀",
+        OLD_FMT2,
+        NEW_FMT2,
+        "self._ov_apply_prefix(self._format_text",
+    ),
+    (
+        "close 分流",
+        OLD_CLOSE,
+        NEW_CLOSE,
+        'if self._backend == "openvino":\n            self._ov_compiled = None',
+    ),
+)
+
+PATCH_MARKERS = (
+    "    pooling_type: Optional[int] = None",
+    '    backend: str = "gguf"',
+    "    ov_model_dir: Optional[str] = None",
+    "    ov_query_task: Optional[str] = None",
+    "def _load_openvino_model",
+    "def _ov_pool_vector",
+    "self._ov_apply_prefix(self._format_text",
+    'if self._backend == "openvino":\n            self._ov_compiled = None',
+) + tuple('"%s": LocalModelSpec(' % name for name in MODEL_NAMES)
 
 
 def _target_candidates(base_dir):
@@ -559,212 +624,319 @@ def resolve_target(explicit=None):
     return None
 
 
+def read_source(target):
+    """读取源码，返回 (原始字节, 规范化文本, 是否有 BOM, 换行符)。"""
+    with open(target, "rb") as fh:
+        raw = fh.read()
+    had_bom = raw.startswith(UTF8_BOM)
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("目标文件不是有效 UTF-8: %s" % exc) from exc
+    crlf_count = raw.count(b"\r\n")
+    lone_lf_count = raw.count(b"\n") - crlf_count
+    lone_cr_count = raw.count(b"\r") - crlf_count
+    if (crlf_count and lone_lf_count) or lone_cr_count:
+        raise ValueError("目标文件混用了 CRLF/LF/CR 换行，拒绝改写")
+    newline = "\r\n" if crlf_count else "\n"
+    text = decoded.replace("\r\n", "\n")
+    return raw, text, had_bom, newline
+
+
+def write_source(target, text, had_bom, newline):
+    """按原文的 BOM 与换行风格原子写回，避免平台自动转换。"""
+    payload = text.replace("\n", newline).encode("utf-8")
+    if had_bom:
+        payload = UTF8_BOM + payload
+    tmp = "%s.openvino-patch.%d.tmp" % (target, os.getpid())
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(payload)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_raw_atomic(target, payload):
+    """语法失败时恢复调用前的原始字节。"""
+    tmp = "%s.openvino-rollback.%d.tmp" % (target, os.getpid())
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(payload)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def syntax_check(target):
+    try:
+        py_compile.compile(target, doraise=True)
+    except (py_compile.PyCompileError, OSError) as exc:
+        print("  语法校验失败: %s" % exc)
+        return False
+    print("  语法校验通过")
+    return True
+
+
 def detect_state(text):
-    """识别目标文件是否已打本补丁。"""
-    return "patched" if MARK_IMPL in text else "unpatched"
+    """识别官方原版、完整补丁态、部分补丁态与未知漂移。"""
+    present = [marker for marker in PATCH_MARKERS if marker in text]
+    if present:
+        if len(present) == len(PATCH_MARKERS):
+            return "patched"
+        return "partial"
+    if all(text.count(point[1]) == 1 for point in PATCH_POINTS):
+        return "unpatched"
+    return "drift"
+
+
+def anchor_problems(text):
+    """返回所有匹配数不是 1 的正向锚点。"""
+    return [
+        (label, text.count(old))
+        for label, old, _new, _mark in PATCH_POINTS
+        if text.count(old) != 1
+    ]
+
+
+def print_anchor_problems(problems):
+    for label, count in problems:
+        print("  [失败] %s：锚点匹配 %d 处，应为 1 处" % (label, count))
+
+
+def validate_patched(text):
+    """检查打完后关键标记是否都恰好出现一次。"""
+    problems = []
+    for marker in PATCH_MARKERS:
+        count = text.count(marker)
+        if count != 1:
+            problems.append("标记 %r 出现 %d 次，应为 1 次" % (marker, count))
+    for name in MODEL_NAMES:
+        marker = '"%s": LocalModelSpec(' % name
+        count = text.count(marker)
+        if count != 1:
+            problems.append("模型表项 %s 出现 %d 次，应为 1 次" % (name, count))
+    return problems
 
 
 def apply(text, label, old, new, mark):
-    """重复执行安全：已改过的地方跳过。"""
+    """重复执行安全：已改过的地方跳过，锚点不是唯一一处时以退出码 3 中止。"""
     if mark in text:
         print("  [跳过] %s（已存在）" % label)
         return text, False
-    n = text.count(old)
-    if n != 1:
-        print("  [失败] %s：锚点匹配 %d 处，应为 1 处" % (label, n))
-        raise SystemExit(1)
+    count = text.count(old)
+    if count != 1:
+        print("  [失败] %s：锚点匹配 %d 处，应为 1 处" % (label, count))
+        raise SystemExit(EXIT_ANCHOR)
     print("  [应用] %s" % label)
     return text.replace(old, new, 1), True
 
 
 def patch_spec_fields(text):
     """在官方原版 LocalModelSpec 字段末尾插入 OpenVINO 字段。"""
-    if MARK_SPEC_FIELDS in text:
-        print("  [跳过] spec 字段（已存在）")
-        return text, False
-    count = text.count(SPEC_ANCHOR)
-    if count > 1:
-        print("  [失败] spec 字段：锚点匹配多处，无法确定位置，不是官方 0.5.3 原版")
-        raise SystemExit(1)
-    if count == 0:
-        print("  [失败] spec 字段：锚点匹配 0 处，不是官方 0.5.3 原版")
-        raise SystemExit(1)
-    print("  [应用] spec 字段")
-    return text.replace(SPEC_ANCHOR, SPEC_REPLACEMENT, 1), True
+    return apply(
+        text, "LocalModelSpec 字段", SPEC_ANCHOR, SPEC_REPLACEMENT, MARK_SPEC_FIELDS
+    )
 
 
 def patch_model_table(text):
-    """在官方原版模型表末尾插入五款预设与 custom 模型表项。"""
-    head_count = text.count(TABLE_HEAD)
-    tail_count = text.count(TABLE_TAIL)
-    if head_count != 1 or tail_count != 1:
-        print(
-            "  [失败] 模型表锚点匹配异常（头 %d 处，尾 %d 处）"
-            % (head_count, tail_count)
-        )
-        raise SystemExit(1)
+    """在官方原版模型表末尾插入五款预设与 custom 表项。"""
     present = [name for name in MODEL_NAMES if ('"%s": LocalModelSpec(' % name) in text]
     if present:
         print(
-            "  [失败] 模型表已含 OpenVINO 表项，目标不是官方 0.5.3 原版: %s"
+            "  [失败] 模型表已含 OpenVINO 表项，目标不是官方原版: %s"
             % ", ".join(present)
         )
-        raise SystemExit(1)
-    tail_start = text.index(TABLE_TAIL)
-    print("  [应用] 模型表项")
-    updated = (
-        text[:tail_start] + ",\n" + OV_TABLE_ENTRIES.rstrip("\n") + text[tail_start:]
+        raise SystemExit(EXIT_ANCHOR)
+    return apply(
+        text, "模型表五款 + custom", TABLE_ANCHOR, TABLE_REPLACEMENT, MARK_TABLE
     )
-    return updated, True
+
+
+def apply_patch_text(text):
+    """一次性预检全部锚点，再按固定顺序应用八处改动。"""
+    problems = anchor_problems(text)
+    if problems:
+        print_anchor_problems(problems)
+        raise SystemExit(EXIT_ANCHOR)
+    for label, old, new, mark in PATCH_POINTS:
+        text, _changed = apply(text, label, old, new, mark)
+    return text
+
+
+def revert_patch_text(text):
+    """按逆序精确反向替换八处改动。"""
+    problems = []
+    for label, _old, new, _mark in reversed(PATCH_POINTS):
+        count = text.count(new)
+        if count != 1:
+            problems.append((label, count))
+    if problems:
+        for label, count in problems:
+            print("  [失败] %s：补丁段匹配 %d 处，应为 1 处" % (label, count))
+        raise SystemExit(EXIT_ANCHOR)
+    for label, old, new, _mark in reversed(PATCH_POINTS):
+        text = text.replace(new, old, 1)
+        print("  [回退] %s" % label)
+    if detect_state(text) != "unpatched":
+        print("  [失败] 反向替换后不是官方原版结构")
+        raise SystemExit(EXIT_ANCHOR)
+    return text
 
 
 def parse_args(argv):
-    """解析 --check 与 --target，避免 argparse 输出英文帮助。"""
+    """解析 --check / --revert / --target，避免 argparse 输出英文帮助。"""
     check_only = False
+    revert_only = False
     explicit = None
     index = 0
     while index < len(argv):
         arg = argv[index]
         if arg == "--check":
             check_only = True
+        elif arg == "--revert":
+            revert_only = True
         elif arg == "--target":
             if index + 1 >= len(argv):
                 print("  --target 需要一个文件路径")
-                return None, False, 1
+                return None, False, False, EXIT_FAIL
             explicit = argv[index + 1]
             index += 1
         elif arg.startswith("--target="):
             explicit = arg.split("=", 1)[1]
         else:
             print("  未知参数: %s" % arg)
-            return None, False, 1
+            return None, False, False, EXIT_FAIL
         index += 1
-    return explicit, check_only, 0
+    if check_only and revert_only:
+        print("  --check 与 --revert 不能同时使用")
+        return None, False, False, EXIT_FAIL
+    return explicit, check_only, revert_only, EXIT_OK
 
 
-def main(argv):
-    explicit, check_only, parse_status = parse_args(argv)
-    if parse_status != 0:
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    explicit, check_only, revert_only, parse_status = parse_args(argv)
+    if parse_status != EXIT_OK:
         return parse_status
 
     target = resolve_target(explicit)
     if not target:
         print("  请设置 OPENVIKING_HOME 或用 --target 指定")
-        return 1
+        return EXIT_FAIL
     if not os.path.isfile(target):
         print("  目标文件不存在: %s" % target)
         print("  请设置 OPENVIKING_HOME 或用 --target 指定")
-        return 1
+        return EXIT_FAIL
 
-    with open(target, "rb") as fh:
-        raw = fh.read()
-    had_bom = raw.startswith(b"\xef\xbb\xbf")
-    text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    try:
+        raw, text, had_bom, newline = read_source(target)
+    except (OSError, ValueError) as exc:
+        print("  读取目标失败: %s" % exc)
+        return EXIT_FAIL
+
     state = detect_state(text)
-
+    mode = "检查" if check_only else ("回退" if revert_only else "应用")
     print("=" * 78)
-    print("OpenVINO 进程内后端补丁 — %s 模式" % ("检查" if check_only else "应用"))
+    print("OpenVINO 进程内后端补丁（OpenViking 0.5.7）— %s 模式" % mode)
     print("=" * 78)
     print("  目标: %s" % target)
     print("  状态: %s" % STATE_LABELS[state])
     print()
 
     if check_only:
-        return 0 if state == "patched" else 2
+        if state == "unpatched":
+            problems = anchor_problems(text)
+            if problems:
+                print_anchor_problems(problems)
+                return EXIT_ANCHOR
+            return EXIT_UNPATCHED
+        if state == "patched":
+            problems = validate_patched(text)
+            if problems:
+                for problem in problems:
+                    print("  [失败] %s" % problem)
+                return EXIT_ANCHOR
+            return EXIT_OK
+        problems = anchor_problems(text)
+        if problems:
+            print_anchor_problems(problems)
+        return EXIT_ANCHOR
 
-    changed = False
+    if revert_only:
+        if state == "unpatched":
+            print("  未打补丁，无需回退")
+            return EXIT_OK
+        if state != "patched":
+            print("  补丁态不完整，无法安全回退；请恢复官方 0.5.7 原版文件")
+            return EXIT_ANCHOR
+        try:
+            reverted = revert_patch_text(text)
+        except SystemExit as exc:
+            return int(exc.code)
+        try:
+            write_source(target, reverted, had_bom, newline)
+        except OSError as exc:
+            print("  写入回退结果失败: %s" % exc)
+            return EXIT_FAIL
+        if not syntax_check(target):
+            try:
+                write_raw_atomic(target, raw)
+                print("  已恢复回退前的文件字节")
+            except OSError as exc:
+                print("  恢复回退前文件失败: %s" % exc)
+            return EXIT_FAIL
+        print("  已回退到 OpenViking 0.5.7 官方原版")
+        return EXIT_OK
+
     if state == "patched":
-        print("  [跳过] 补丁已存在")
-    else:
-        text, c = patch_spec_fields(text)
-        changed |= c
-        text, c = patch_model_table(text)
-        changed |= c
-        text, c = apply(
-            text,
-            "维度校验跳过 custom",
-            OLD_DIMENSION_GUARD,
-            NEW_DIMENSION_GUARD,
-            'model_name != "custom"',
-        )
-        changed |= c
-        text, c = apply(
-            text, "__init__ 分流", OLD_INIT, NEW_INIT, "self._backend = getattr"
-        )
-        changed |= c
-        text, c = apply(text, "OpenVINO 实现", OV_END, OV_IMPL + OV_END, MARK_IMPL)
-        changed |= c
-        text, c = apply(
-            text,
-            "_embed_formatted_text 分流",
-            OLD_EMB,
-            NEW_EMB,
-            'if self._backend == "openvino":\n            return EmbedResult',
-        )
-        changed |= c
-        text, c = apply(
-            text,
-            "embed 加前缀",
-            OLD_FMT2,
-            NEW_FMT2,
-            "self._ov_apply_prefix(self._format_text",
-        )
-        changed |= c
-        text, c = apply(
-            text,
-            "close 分流",
-            OLD_CLOSE,
-            NEW_CLOSE,
-            'if self._backend == "openvino":\n            self._ov_compiled = None',
-        )
-        changed |= c
-
-    if changed:
-        with open(
-            target,
-            "w",
-            encoding="utf-8-sig" if had_bom else "utf-8",
-            newline="\r\n",
-        ) as fh:
-            fh.write(text)
-        print()
-        print("  已写回")
-    else:
-        print()
-        print("  无需改动")
+        print("  已是新版本，无需修改")
+        problems = validate_patched(text)
+        if problems:
+            for problem in problems:
+                print("  [失败] %s" % problem)
+            return EXIT_ANCHOR
+        return EXIT_OK if syntax_check(target) else EXIT_FAIL
+    if state != "unpatched":
+        print("  目标不是 OpenViking 0.5.7 官方原版，未修改文件")
+        problems = anchor_problems(text)
+        if problems:
+            print_anchor_problems(problems)
+        return EXIT_ANCHOR
 
     try:
-        py_compile.compile(target, doraise=True)
-        print("  语法校验通过")
-    except (py_compile.PyCompileError, OSError) as exc:
-        print("  语法校验失败: %s" % exc)
-        return 1
+        patched = apply_patch_text(text)
+    except SystemExit as exc:
+        return int(exc.code)
 
-    with open(target, "rb") as fh:
-        raw = fh.read()
-    written = raw.decode("utf-8-sig").replace("\r\n", "\n")
-    entry_counts = [
-        (name, written.count('"%s": LocalModelSpec(' % name)) for name in MODEL_NAMES
-    ]
-    bad_entries = [
-        "%s=%d" % (name, count) for name, count in entry_counts if count != 1
-    ]
-    if bad_entries:
-        print("  模型表项数量异常（应为 1 处）: %s" % ", ".join(bad_entries))
-        return 1
-    if written.count("    ov_normalize: bool = True") != 1:
-        print("  ov_normalize 字段声明数量异常")
-        return 1
-    if written.count(MARK_IMPL) != 1:
-        print("  OpenVINO 实现数量异常")
-        return 1
-    print("  六款模型表项齐全")
+    problems = validate_patched(patched)
+    if problems:
+        for problem in problems:
+            print("  [失败] %s" % problem)
+        return EXIT_ANCHOR
+    try:
+        write_source(target, patched, had_bom, newline)
+    except OSError as exc:
+        print("  写入补丁失败: %s" % exc)
+        return EXIT_FAIL
+    print()
+    print("  已写回")
+    if not syntax_check(target):
+        try:
+            write_raw_atomic(target, raw)
+            print("  已恢复打补丁前的文件字节")
+        except OSError as exc:
+            print("  恢复打补丁前文件失败: %s" % exc)
+        return EXIT_FAIL
+    print("  八处替换全部完成，六款模型表项齐全")
 
     print()
     print("  下一步：重启 OpenViking 服务后生效")
     print('    powershell -Command "Stop-Process -Id <PID> -Force"')
     print("    然后重新启动")
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":

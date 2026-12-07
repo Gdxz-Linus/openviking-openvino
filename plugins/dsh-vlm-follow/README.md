@@ -43,7 +43,7 @@ skills:
 
 ## 配置路径
 
-默认 `D:/OpenViking/ov.conf`，可用环境变量覆盖。与 Hermes 版写同一份文件，互相感知修改时间。
+必须设置环境变量 `OPENVIKING_CONFIG_FILE`，指向 OpenViking 服务端 ov.conf 的绝对路径。本插件不提供默认路径——OpenViking 的部署位置因机器而异，猜默认值会在别人的机器上指错地方。未设置时插件会跳过同步并输出一条提示。与 Hermes 版写同一份文件，互相感知修改时间。
 
 ## 验证方法
 

@@ -15,7 +15,6 @@ PLATFORMS = ("windows", "linux")
 COMMON_ITEMS = (
     "install.py",
     "messages.py",
-    "install.ps1",
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
@@ -27,13 +26,18 @@ COMMON_ITEMS = (
     "plugins",
     "models",
 )
-WINDOWS_ONLY_ITEMS = ("install.cmd",)
+WINDOWS_ONLY_ITEMS = ("install.cmd", "install.ps1")
 IGNORE_PATTERNS = (
     "__pycache__",
     "*.pyc",
     ".ruff_cache",
     ".pytest_cache",
 )
+PLATFORM_IGNORE_PATTERNS = {
+    "linux": {
+        "http-server": ("start-embed.cmd",),
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -59,14 +63,19 @@ def _validate_tag(tag: str) -> None:
         raise ValueError(f"unsafe release tag: {tag!r}")
 
 
-def _copy_item(source_root: Path, item: str, destination_root: Path) -> None:
+def _copy_item(
+    source_root: Path,
+    item: str,
+    destination_root: Path,
+    extra_ignores: Sequence[str] = (),
+) -> None:
     source = source_root / item
     destination = destination_root / item
     if source.is_dir():
         shutil.copytree(
             source,
             destination,
-            ignore=shutil.ignore_patterns(*IGNORE_PATTERNS),
+            ignore=shutil.ignore_patterns(*IGNORE_PATTERNS, *extra_ignores),
         )
     elif source.is_file():
         shutil.copy2(source, destination)
@@ -129,7 +138,8 @@ def assemble_release(
         root.mkdir(parents=True)
 
         for item in package_items(platform):
-            _copy_item(source, item, root)
+            extra_ignores = PLATFORM_IGNORE_PATTERNS.get(platform, {}).get(item, ())
+            _copy_item(source, item, root, extra_ignores)
         _prune_caches(root)
 
         archive = dist / f"{root.name}.zip"

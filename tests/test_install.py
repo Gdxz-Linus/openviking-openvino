@@ -955,7 +955,7 @@ class RuntimeInstallTests(unittest.TestCase):
 
 
 class ReleasePackageTests(unittest.TestCase):
-    """发布包按平台分开组装，Linux 包不带 Windows 批处理入口。"""
+    """发布包按平台分开组装，Linux 包不带 Windows 专用文件。"""
 
     def test_windows_and_linux_archives_have_expected_entrypoints(self):
         builder_path = ROOT / ".github" / "scripts" / "assemble_release.py"
@@ -985,6 +985,9 @@ class ReleasePackageTests(unittest.TestCase):
                 directory = source / name
                 directory.mkdir()
                 (directory / "marker.txt").write_text(f"{name}\n", encoding="utf-8")
+            (source / "http-server" / "start-embed.cmd").write_text(
+                "start-embed.cmd\n", encoding="utf-8"
+            )
 
             packages = builder.assemble_release("v0.1.0", source, dist)
             by_platform = {package.platform: package for package in packages}
@@ -1017,17 +1020,26 @@ class ReleasePackageTests(unittest.TestCase):
             windows_prefix = "openviking-openvino-windows-v0.1.0/"
             linux_prefix = "openviking-openvino-linux-v0.1.0/"
             self.assertIn(windows_prefix + "install.cmd", windows_names)
+            self.assertIn(windows_prefix + "install.ps1", windows_names)
             self.assertNotIn(linux_prefix + "install.cmd", linux_names)
-            self.assertIn(linux_prefix + "install.ps1", linux_names)
+            self.assertNotIn(linux_prefix + "install.ps1", linux_names)
+            self.assertIn(
+                windows_prefix + "http-server/start-embed.cmd", windows_names
+            )
+            self.assertNotIn(
+                linux_prefix + "http-server/start-embed.cmd", linux_names
+            )
             self.assertEqual(by_platform["windows"].file_count, len(windows_names))
             self.assertEqual(by_platform["linux"].file_count, len(linux_names))
             self.assertEqual(
                 by_platform["windows"].file_count,
-                by_platform["linux"].file_count + 1,
+                by_platform["linux"].file_count + 3,
             )
 
             linux_manifest = by_platform["linux"].checksum.read_text(encoding="utf-8")
             self.assertNotIn("install.cmd", linux_manifest)
+            self.assertNotIn("install.ps1", linux_manifest)
+            self.assertNotIn("start-embed.cmd", linux_manifest)
             self.assertEqual(
                 len(linux_manifest.splitlines()),
                 by_platform["linux"].file_count,
