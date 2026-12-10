@@ -160,7 +160,7 @@ def assemble_release(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True, help="release tag, for example v0.1.0")
+    parser.add_argument("--tag", required=True, help="release tag, for example v1.2.3")
     parser.add_argument("--source", default=".", help="repository root")
     parser.add_argument("--dist", default="dist", help="output directory")
     args = parser.parse_args(argv)
