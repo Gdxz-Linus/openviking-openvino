@@ -1,6 +1,6 @@
 ## v0.2.0
 
-适配 OpenViking 0.6.0 官方原版。
+适配 OpenViking 0.6.0 官方原版，OpenVINO Runtime 2026.5.0。
 
 ### 变更
 

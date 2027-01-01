@@ -41,7 +41,7 @@ OpenViking 是一个强大的记忆系统和创建知识库工具，默认的本
 | --- | --- | --- |
 | OpenViking | 使用对应版本的本项目发行版即可 | `pip show openviking` |
 | Python | 3.13（用 OpenViking 自带 venv 即可） | — |
-| OpenVINO Runtime | 2026.4 | `python -c "import openvino; print(openvino.__version__)"` |
+| OpenVINO Runtime | 安装 OpenVINO 官方 Python 包即可，具体版本见所用发行版的发布说明 | `python -c "import openvino; print(openvino.__version__)"` |
 | 模型 | OpenVINO IR 格式（xml、bin、tokenizer） | 见下方模型表 |
 | 硬件 | Intel CPU 可跑；GPU 需要对应驱动 | `python -c "import openvino as ov; print(ov.Core().available_devices)"` |
 | 磁盘 | 模型约 600 MB 起，编译缓存约 2 GB | — |

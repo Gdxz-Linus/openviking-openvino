@@ -41,7 +41,7 @@ The repository has three parts:
 | --- | --- | --- |
 | OpenViking | Use the release of this project that matches your version | `pip show openviking` |
 | Python | 3.13 (the venv bundled with OpenViking is fine) | — |
-| OpenVINO Runtime | 2026.4 | `python -c "import openvino; print(openvino.__version__)"` |
+| OpenVINO Runtime | Install the official OpenVINO Python package; see the release notes of the build you use for the exact version | `python -c "import openvino; print(openvino.__version__)"` |
 | Model | OpenVINO IR format (xml, bin, tokenizer) | See the model table below |
 | Hardware | Intel CPU works; GPU needs the matching driver | `python -c "import openvino as ov; print(ov.Core().available_devices)"` |
 | Disk | Models from about 600 MB each, compile cache about 2 GB | — |
