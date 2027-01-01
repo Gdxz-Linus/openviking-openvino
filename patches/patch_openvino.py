@@ -3,7 +3,7 @@
 """可重放补丁：把 OpenVINO 进程内嵌入后端加进 OpenViking 的 local_embedders.py。
 
 适配基线
-  只适配 OpenViking 0.5.7 官方原版的 local_embedders.py。补丁脚本不读取、
+  只适配 OpenViking 0.6.0 官方原版的 local_embedders.py。补丁脚本不读取、
   不升级旧补丁状态；OpenViking 升级或重装后，pip 会把文件恢复成官方原版，
   直接重新运行本脚本即可。
 
@@ -27,7 +27,7 @@
   0  成功、已打补丁或已回退
   1  参数、路径、读写或语法错误
   2  --check 发现目标尚未打补丁
-  3  目标不是官方 0.5.7 原版、补丁态不完整或锚点不唯一
+  3  目标不是官方 0.6.0 原版、补丁态不完整或锚点不唯一
 """
 
 import glob
@@ -76,7 +76,7 @@ STATE_LABELS = {
     "unpatched": "未打补丁，可应用",
     "patched": "已打补丁",
     "partial": "补丁状态不完整",
-    "drift": "不是官方 0.5.7 原版",
+    "drift": "不是官方 0.6.0 原版",
 }
 
 # ---------- 改动 1：LocalModelSpec 字段 ----------
@@ -840,7 +840,7 @@ def main(argv=None):
     state = detect_state(text)
     mode = "检查" if check_only else ("回退" if revert_only else "应用")
     print("=" * 78)
-    print("OpenVINO 进程内后端补丁（OpenViking 0.5.7）— %s 模式" % mode)
+    print("OpenVINO 进程内后端补丁（OpenViking 0.6.0）— %s 模式" % mode)
     print("=" * 78)
     print("  目标: %s" % target)
     print("  状态: %s" % STATE_LABELS[state])
@@ -870,7 +870,7 @@ def main(argv=None):
             print("  未打补丁，无需回退")
             return EXIT_OK
         if state != "patched":
-            print("  补丁态不完整，无法安全回退；请恢复官方 0.5.7 原版文件")
+            print("  补丁态不完整，无法安全回退；请恢复官方 0.6.0 原版文件")
             return EXIT_ANCHOR
         try:
             reverted = revert_patch_text(text)
@@ -888,7 +888,7 @@ def main(argv=None):
             except OSError as exc:
                 print("  恢复回退前文件失败: %s" % exc)
             return EXIT_FAIL
-        print("  已回退到 OpenViking 0.5.7 官方原版")
+        print("  已回退到 OpenViking 0.6.0 官方原版")
         return EXIT_OK
 
     if state == "patched":
@@ -900,7 +900,7 @@ def main(argv=None):
             return EXIT_ANCHOR
         return EXIT_OK if syntax_check(target) else EXIT_FAIL
     if state != "unpatched":
-        print("  目标不是 OpenViking 0.5.7 官方原版，未修改文件")
+        print("  目标不是 OpenViking 0.6.0 官方原版，未修改文件")
         problems = anchor_problems(text)
         if problems:
             print_anchor_problems(problems)
